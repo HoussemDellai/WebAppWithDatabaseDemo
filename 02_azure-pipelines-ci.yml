@@ -1,139 +1,147 @@
-trigger: 'none' # will disable CI builds entirely
-# - master
+trigger: none # Disable automatic CI builds for demo pipeline
 pr: none
-# - master
-# - releases/*
 
 jobs:
 - job: WebApp
-  displayName: 'Build Web App'
+  displayName: 'Build & Analyze Web App'
   pool:
-    vmImage: 'windows-2019'
+    vmImage: 'windows-latest'
   variables:
-    BuildConfiguration: release
-  
+    BuildConfiguration: Release
+
   steps:
-  
   - task: UseDotNet@2
-    displayName: Install .NET 6 sdk
+    displayName: 'Install .NET 10 SDK'
     inputs:
       packageType: sdk
-      version: 6.0.x
-      installationPath: $(Agent.ToolsDirectory)/dotnet
+      version: 10.0.x
 
   - task: DotNetCoreCLI@2
-    displayName: Restore
+    displayName: 'Restore NuGet Packages'
     inputs:
       command: restore
-      projects: '**/WebApp.csproj'
-  
-  - powershell: |
-     $paths = Get-ChildItem -include *.csproj -Recurse
-     foreach($pathobject in $paths) 
-     {
-         $path = $pathobject.fullname
-         $doc = New-Object System.Xml.XmlDocument
-         $doc.Load($path)
-         $child = $doc.CreateElement("ProjectGuid")
-         $child.InnerText = [guid]::NewGuid().ToString().ToUpper()
-         $node = $doc.SelectSingleNode("//Project/PropertyGroup")
-         $node.AppendChild($child)
-         $doc.Save($path)
-     }
-    workingDirectory: WebApp
-    displayName: 'PS : Add Project GUID'
-    enabled: false
-  
-  - task: SonarCloudPrepare@1
-    displayName: 'Prepare analysis on SonarCloud'
+      projects: |
+        WebApp/WebApp.csproj
+        WebApp.UnitTest/WebApp.UnitTest.csproj
+
+  - task: SonarCloudPrepare@3
+    displayName: 'Prepare Analysis on SonarQube Cloud'
     inputs:
       SonarCloud: SonarCloud
       organization: houssemdellai
+      scannerMode: dotnet
       projectKey: WebAppWithDatabaseDemo
-  
+
   - task: DotNetCoreCLI@2
-    displayName: Build
+    displayName: 'Build WebApp'
     inputs:
-      projects: '**/WebApp.csproj'
-      arguments: '--configuration $(BuildConfiguration)'
-  
+      command: build
+      projects: 'WebApp/WebApp.csproj'
+      arguments: '--configuration $(BuildConfiguration) --no-restore'
+
   - task: DotNetCoreCLI@2
-    displayName: Test
+    displayName: 'Run Unit & Integration Tests'
     inputs:
       command: test
-      projects: '**/*UnitTest*.csproj'
+      projects: 'WebApp.UnitTest/WebApp.UnitTest.csproj'
       arguments: '--configuration $(BuildConfiguration)'
-  
+
   - task: DotNetCoreCLI@2
-    displayName: Publish
+    displayName: 'Publish WebApp.zip'
     inputs:
       command: publish
-      publishWebProjects: True
-      arguments: '--configuration $(BuildConfiguration) --output $(build.artifactstagingdirectory)'
-      zipAfterPublish: True
-  
-  - task: SonarCloudAnalyze@1
+      publishWebProjects: false
+      projects: 'WebApp/WebApp.csproj'
+      arguments: '--configuration $(BuildConfiguration) --output $(Build.ArtifactStagingDirectory)'
+      zipAfterPublish: true
+
+  - task: SonarCloudAnalyze@3
     displayName: 'Run Code Analysis'
-  
-  - task: SonarCloudPublish@1
+
+  - task: SonarCloudPublish@3
     displayName: 'Publish Quality Gate Result'
-  
-  - task: PublishBuildArtifacts@1
-    displayName: 'Publish Artifact (WebApp.zip)'
+
+  - task: PublishPipelineArtifact@1
+    displayName: 'Publish Artifact: drop'
     inputs:
-      PathtoPublish: '$(build.artifactstagingdirectory)'
+      targetPath: '$(Build.ArtifactStagingDirectory)'
+      artifact: 'drop'
 
 - job: Database
-  displayName: 'Build Database'
-  pool:
-    vmImage: 'windows-2019'
-
-  steps:
-  - task: MSBuild@1
-    displayName: 'Build solution WebApp.Database.sqlproj'
-    inputs:
-      solution: WebApp.Database/WebApp.Database.sqlproj
-      msbuildArguments: '/p:OutDir=$(Build.ArtifactStagingDirectory)'
-  
-  - task: PublishBuildArtifacts@1
-    displayName: 'Publish Artifact (Dacpac)'
-    inputs:
-      ArtifactName: dacpac
-
-- job: Selenium
-  displayName: 'Build UI Tests'
-  pool:
-    vmImage: 'windows-2019'
-
-  steps:
-  - task: NuGetToolInstaller@0
-    displayName: 'Use NuGet 4.3.0'
-
-  - task: NuGetCommand@2
-    displayName: 'NuGet restore'
-    inputs:
-      restoreSolution: WebAppWithDatabase.sln
-
-  - task: MSBuild@1
-    displayName: 'Build project SeleniumUiTests.csproj'
-    inputs:
-      solution: SeleniumUiTests/SeleniumUiTests.csproj
-      msbuildArguments: '/p:OutDir=$(Build.ArtifactStagingDirectory)'
-
-  - task: PublishBuildArtifacts@1
-    displayName: 'Publish Artifact: UI-Test'
-    inputs:
-      ArtifactName: 'UI-Test'
-
-- job: Infrastructure
-  displayName: 'Copy Infrastructure files (ARM)'
+  displayName: 'Build SQL Database (DACPAC)'
   pool:
     vmImage: 'ubuntu-latest'
+
   steps:
-  - task: PublishBuildArtifacts@1
-    displayName: 'Publish Artifact: ARM templates'
+  - task: UseDotNet@2
+    displayName: 'Install .NET 10 SDK'
     inputs:
-      PathtoPublish: AzureResourceGroupDeployment
-      ArtifactName: arm
+      packageType: sdk
+      version: 10.0.x
+
+  - task: DotNetCoreCLI@2
+    displayName: 'Build WebApp.Database.sqlproj'
+    inputs:
+      command: build
+      projects: 'WebApp.Database/WebApp.Database.sqlproj'
+      arguments: '--configuration Release --output $(Build.ArtifactStagingDirectory)'
+
+  - task: PublishPipelineArtifact@1
+    displayName: 'Publish Artifact: dacpac'
+    inputs:
+      targetPath: '$(Build.ArtifactStagingDirectory)'
+      artifact: 'dacpac'
+
+- job: Selenium
+  displayName: 'Build Selenium UI Tests'
+  pool:
+    vmImage: 'windows-latest'
+
+  steps:
+  - task: UseDotNet@2
+    displayName: 'Install .NET 10 SDK'
+    inputs:
+      packageType: sdk
+      version: 10.0.x
+
+  - task: DotNetCoreCLI@2
+    displayName: 'Publish SeleniumUiTests.csproj'
+    inputs:
+      command: publish
+      publishWebProjects: false
+      projects: 'SeleniumUiTests/SeleniumUiTests.csproj'
+      arguments: '--configuration Release --output $(Build.ArtifactStagingDirectory)'
+      zipAfterPublish: false
+      modifyOutputPath: false
+
+  - task: PublishPipelineArtifact@1
+    displayName: 'Publish Artifact: ui-tests'
+    inputs:
+      targetPath: '$(Build.ArtifactStagingDirectory)'
+      artifact: 'ui-tests'
+
+- job: Infrastructure
+  displayName: 'Publish Infrastructure Templates (ARM, Bicep, Terraform)'
+  pool:
+    vmImage: 'ubuntu-latest'
+
+  steps:
+  - task: PublishPipelineArtifact@1
+    displayName: 'Publish Artifact: arm'
+    inputs:
+      targetPath: 'AzureResourceGroupDeployment'
+      artifact: 'arm'
+
+  - task: PublishPipelineArtifact@1
+    displayName: 'Publish Artifact: bicep'
+    inputs:
+      targetPath: 'Bicep'
+      artifact: 'bicep'
+
+  - task: PublishPipelineArtifact@1
+    displayName: 'Publish Artifact: terraform'
+    inputs:
+      targetPath: 'Terraform'
+      artifact: 'terraform'
 
 

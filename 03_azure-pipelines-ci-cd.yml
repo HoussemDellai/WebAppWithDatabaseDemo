@@ -1,6 +1,7 @@
 pr:
   branches:
     include:
+      - master
       - dev
   paths:
     exclude:
@@ -8,324 +9,305 @@ pr:
       - README.md
 
 trigger:
- branches:
-   include:
-     - master
- paths:
-   exclude:
-     - docs/*
-     - README.md
-     - 01_azure-pipelines-ci.yml
-     - 02_azure-pipelines-ci.yml
-     - 03_azure-pipelines-ci-cd.yml
+  branches:
+    include:
+      - master
+  paths:
+    exclude:
+      - docs/*
+      - README.md
+      - 01_azure-pipelines-ci.yml
+      - 02_azure-pipelines-ci.yml
+      - 03_azure-pipelines-ci-cd.yml
 
 parameters:
 - name: runCompletePipeline
-  displayName: Run All Tasks ?
+  displayName: 'Run All Security & Quality Tasks?'
   type: boolean
   default: true
 
+variables:
+  AzureServiceConnection: 'WebAppWithDatabaseDemo_spn'
+  AzureLocation: 'West Europe'
+  Prefix: 'tunis'
+  UniqueId: '1280' # Override per subscription or use $(Build.BuildId)
+  Database.Admin: 'houssem'
+  Database.Password: '@Aa123456' # Demo default; override via Key Vault / secret variable group in production
+  Database.Name: 'EmployeesDB'
+
 stages:
 - stage: Build_Stage
-  displayName: Build Apps
+  displayName: 'Build & Package Artifacts'
   jobs:
-
   - job: WebApp
-    displayName: Build Web App
+    displayName: 'Build Web App'
     pool:
-      name: Hosted Windows 2019 with VS2019 
-      vmImage: 'windows-2019'
+      vmImage: 'windows-latest'
     variables:
-      BuildConfiguration: release
+      BuildConfiguration: Release
     steps:
-
     - task: UseDotNet@2
-      displayName: Install .NET 6 sdk
+      displayName: 'Install .NET 10 SDK'
       inputs:
         packageType: sdk
-        version: 6.0.x
-        installationPath: $(Agent.ToolsDirectory)/dotnet
+        version: 10.0.x
 
     - task: DotNetCoreCLI@2
-      displayName: Restore Nuget Packages
+      displayName: 'Restore NuGet Packages'
       inputs:
         command: restore
-        projects: '**/WebApp.csproj'
-    
-    - task: WhiteSource Bolt@20
-      displayName: Scan Nuget Packages
-      enabled: ${{ parameters.runCompletePipeline }}
+        projects: |
+          WebApp/WebApp.csproj
+          WebApp.UnitTest/WebApp.UnitTest.csproj
 
     - task: PowerShell@2
-      displayName: Prepare for Sonar Cloud
+      displayName: 'Audit NuGet Packages for Vulnerabilities'
       enabled: ${{ parameters.runCompletePipeline }}
       inputs:
         targetType: 'inline'
         script: |
-          $paths = Get-ChildItem -include *.csproj -Recurse
-                foreach($pathobject in $paths) 
-                {
-                    $path = $pathobject.fullname
-                    $doc = New-Object System.Xml.XmlDocument
-                    $doc.Load($path)
-                    $child = $doc.CreateElement("ProjectGuid")
-                    $child.InnerText = [guid]::NewGuid().ToString().ToUpper()
-                    $node = $doc.SelectSingleNode("//Project/PropertyGroup")
-                    $node.AppendChild($child)
-                    $doc.Save($path)
-                }
-        workingDirectory: 'WebApp'
+          foreach ($proj in @('WebApp/WebApp.csproj', 'WebApp.UnitTest/WebApp.UnitTest.csproj')) {
+            $out = dotnet list $proj package --vulnerable --include-transitive | Out-String
+            Write-Host $out
+            if ($out -match 'has the following vulnerable packages') {
+              Write-Error "Vulnerable packages found in $proj"
+              exit 1
+            }
+          }
 
-    - task: SonarCloudPrepare@1
-      displayName: Prepare analysis on SonarCloud
+    - task: SonarCloudPrepare@3
+      displayName: 'Prepare Analysis on SonarQube Cloud'
       enabled: ${{ parameters.runCompletePipeline }}
       inputs:
         SonarCloud: SonarCloud
         organization: houssemdellai
+        scannerMode: dotnet
         projectKey: WebAppWithDatabaseDemo
 
     - task: DotNetCoreCLI@2
-      displayName: Build WebApp
+      displayName: 'Build WebApp'
       inputs:
-        projects: '**/WebApp.csproj'
-        arguments: '--configuration $(BuildConfiguration)'
+        command: build
+        projects: 'WebApp/WebApp.csproj'
+        arguments: '--configuration $(BuildConfiguration) --no-restore'
 
     - task: DotNetCoreCLI@2
-      displayName: Run Unit Tests
+      displayName: 'Run Unit & Integration Tests'
       enabled: ${{ parameters.runCompletePipeline }}
       inputs:
         command: test
-        projects: '**/*UnitTest*.csproj'
+        projects: 'WebApp.UnitTest/WebApp.UnitTest.csproj'
         arguments: '--configuration $(BuildConfiguration)'
 
     - task: DotNetCoreCLI@2
-      displayName: Create WebApp.zip
+      displayName: 'Create WebApp.zip'
       inputs:
         command: publish
-        publishWebProjects: True
-        arguments: '--configuration $(BuildConfiguration) --output $(build.artifactstagingdirectory)'
-        zipAfterPublish: True
+        publishWebProjects: false
+        projects: 'WebApp/WebApp.csproj'
+        arguments: '--configuration $(BuildConfiguration) --output $(Build.ArtifactStagingDirectory)'
+        zipAfterPublish: true
 
-    - task: SonarCloudAnalyze@1
-      displayName: Run Code Analysis
+    - task: SonarCloudAnalyze@3
+      displayName: 'Run Code Analysis'
       enabled: ${{ parameters.runCompletePipeline }}
 
-    - task: SonarCloudPublish@1
-      displayName: Publish Quality Gate Result
+    - task: SonarCloudPublish@3
+      displayName: 'Publish Quality Gate Result'
       enabled: ${{ parameters.runCompletePipeline }}
 
-    - task: PublishBuildArtifacts@1
-      displayName: Publish Artifact (WebApp.zip)
+    - task: PublishPipelineArtifact@1
+      displayName: 'Publish Artifact: drop'
       inputs:
-        PathtoPublish: '$(build.artifactstagingdirectory)'
-        ArtifactName: drop
+        targetPath: '$(Build.ArtifactStagingDirectory)'
+        artifact: 'drop'
 
   - job: Database
-    displayName: Build Database
-    pool:
-      vmImage: 'windows-2019'
-      demands: msbuild
-    steps:
-
-    - task: MSBuild@1
-      displayName: Build WebApp.Database.sqlproj
-      inputs:
-        solution: WebApp.Database/WebApp.Database.sqlproj
-        msbuildArguments: '/p:OutDir=$(Build.ArtifactStagingDirectory)'
-
-    - task: PublishBuildArtifacts@1
-      displayName: Publish Artifact (Dacpac)
-      inputs:
-        ArtifactName: dacpac
-
-  - job: Selenium
-    displayName: Build UI Tests
-    pool:
-      vmImage: 'windows-2019'
-      demands: msbuild
-
-    steps:
-    - task: NuGetToolInstaller@0
-      displayName: Use NuGet 4.3.0
-
-    - task: NuGetCommand@2
-      displayName: Restoore NuGet Packages
-      inputs:
-        restoreSolution: WebAppWithDatabase.sln
-
-    - task: MSBuild@1
-      displayName: Build SeleniumUiTests.csproj
-      inputs:
-        solution: SeleniumUiTests/SeleniumUiTests.csproj
-        msbuildArguments: '/p:OutDir=$(Build.ArtifactStagingDirectory)'
-
-    - task: PublishBuildArtifacts@1
-      displayName: 'Publish Artifact: UI-Test'
-      inputs:
-        ArtifactName: ui-tests
-
-  - job: Infrastructure
-    displayName: Publish Infra files
+    displayName: 'Build SQL Database (DACPAC)'
     pool:
       vmImage: 'ubuntu-latest'
     steps:
-    
-    - task: PublishBuildArtifacts@1
-      displayName: 'Publish Artifact: ARM templates'
+    - task: UseDotNet@2
+      displayName: 'Install .NET 10 SDK'
       inputs:
-        PathtoPublish: AzureResourceGroupDeployment
-        ArtifactName: arm
+        packageType: sdk
+        version: 10.0.x
+
+    - task: DotNetCoreCLI@2
+      displayName: 'Build WebApp.Database.sqlproj'
+      inputs:
+        command: build
+        projects: 'WebApp.Database/WebApp.Database.sqlproj'
+        arguments: '--configuration Release --output $(Build.ArtifactStagingDirectory)'
+
+    - task: PublishPipelineArtifact@1
+      displayName: 'Publish Artifact: dacpac'
+      inputs:
+        targetPath: '$(Build.ArtifactStagingDirectory)'
+        artifact: 'dacpac'
+
+  - job: Selenium
+    displayName: 'Build Selenium UI Tests'
+    pool:
+      vmImage: 'windows-latest'
+    steps:
+    - task: UseDotNet@2
+      displayName: 'Install .NET 10 SDK'
+      inputs:
+        packageType: sdk
+        version: 10.0.x
+
+    - task: DotNetCoreCLI@2
+      displayName: 'Publish SeleniumUiTests.csproj'
+      inputs:
+        command: publish
+        publishWebProjects: false
+        projects: 'SeleniumUiTests/SeleniumUiTests.csproj'
+        arguments: '--configuration Release --output $(Build.ArtifactStagingDirectory)'
+        zipAfterPublish: false
+        modifyOutputPath: false
+
+    - task: PublishPipelineArtifact@1
+      displayName: 'Publish Artifact: ui-tests'
+      inputs:
+        targetPath: '$(Build.ArtifactStagingDirectory)'
+        artifact: 'ui-tests'
+
+  - job: Infrastructure
+    displayName: 'Publish Infrastructure Templates (ARM & Bicep)'
+    pool:
+      vmImage: 'ubuntu-latest'
+    steps:
+    - task: PublishPipelineArtifact@1
+      displayName: 'Publish Artifact: arm'
+      inputs:
+        targetPath: 'AzureResourceGroupDeployment'
+        artifact: 'arm'
+
+    - task: PublishPipelineArtifact@1
+      displayName: 'Publish Artifact: bicep'
+      inputs:
+        targetPath: 'Bicep'
+        artifact: 'bicep'
 
 - stage: Dev_Stage
-  displayName: Create & Deploy to Dev
+  displayName: 'Create & Deploy to Dev'
   dependsOn: Build_Stage
   variables:
-    azureSubscription: 'WebAppWithDatabaseDemo_spn' # couldn't be referenced
-    ResourceGroupName: '$(Prefix)-$(Release.EnvironmentName)-$(UniqueId)-RG'
-    Database.Admin: 'houssem'
-    Database.Password: '@Aa123456' # to be secured in Key Vault
-    Database.Name: 'EmployeesDB'
-    WebAppName: '$(Prefix)-$(Release.EnvironmentName)-$(UniqueId)'
+    EnvironmentName: 'dev'
+    ResourceGroupName: '$(Prefix)-$(EnvironmentName)-$(UniqueId)-RG'
+    WebAppName: '$(Prefix)-$(EnvironmentName)-$(UniqueId)'
     WebAppNameUrl: 'https://$(WebAppName).azurewebsites.net/'
-    SqlServerName: '$(Prefix)-sql-$(Release.EnvironmentName)-$(UniqueId)'
-    Prefix: 'tunis'
-    Release.EnvironmentName: 'dev'
-    UniqueId: '1280' #'$(Build.BuildId)'
-    hostingPlanName: '$(Prefix)-service-plan'
+    SqlServerName: '$(Prefix)-sql-$(EnvironmentName)-$(UniqueId)'
+    hostingPlanName: '$(Prefix)-$(EnvironmentName)-service-plan'
 
   jobs:
   - job: Create_DEV
-    displayName: Create DEV
+    displayName: 'Provision DEV Infrastructure'
     pool:
-      vmImage: 'windows-2019'
+      vmImage: 'ubuntu-latest'
     steps:
-
     - checkout: none
-    - task: DownloadBuildArtifacts@0
-      displayName: Download ARM templates
-      inputs:
-        artifactName: arm
-        downloadPath: $(System.DefaultWorkingDirectory)
 
-    - task: AzureResourceGroupDeployment@2
-      displayName: Validate ARM templates
-      enabled: ${{ parameters.runCompletePipeline }}
+    - task: DownloadPipelineArtifact@2
+      displayName: 'Download ARM Templates'
       inputs:
-        azureSubscription: 'WebAppWithDatabaseDemo_spn'
-        action: 'Create Or Update Resource Group'
-        resourceGroupName: '$(ResourceGroupName)'
-        location: 'West Europe'
-        templateLocation: 'Linked artifact'
-        csmFile: '$(System.DefaultWorkingDirectory)/arm/WebSiteSQLDatabase.json'
-        csmParametersFile: '$(System.DefaultWorkingDirectory)/arm/WebSiteSQLDatabase.parameters.json'
-        overrideParameters: '-hostingPlanName $(hostingPlanName) -skuName "F1" -skuCapacity 1 -administratorLogin $(Database.Admin) -administratorLoginPassword $(Database.Password) -databaseName $(Database.Name) -collation "SQL_Latin1_General_CP1_CI_AS" -edition "Basic" -maxSizeBytes "1073741824" -requestedServiceObjectiveName "Basic" -webSiteName $(WebAppName) -sqlserverName $(SqlServerName)'
-        deploymentMode: 'Validation'
-
-    - task: AzSKARMTemplateChecker@4
-      displayName: Scan ARM templates using AzSK
-      enabled: ${{ parameters.runCompletePipeline }}
-      continueOnError: true
-      inputs:
-        ARMTemplateFilePath: '$(System.DefaultWorkingDirectory)/arm/WebSiteSQLDatabase.json'
-        ARMTemplateParameterFilePath: '$(System.DefaultWorkingDirectory)/arm/WebSiteSQLDatabase.parameters.json'
-
-# scan ARM template using TTK
+        artifactName: 'arm'
+        targetPath: '$(Pipeline.Workspace)/arm'
 
     - task: RunARMTTKTests@1
-      displayName: Scan ARM templates using TTK
+      displayName: 'Scan ARM Templates using ARM-TTK'
+      enabled: ${{ parameters.runCompletePipeline }}
       inputs:
-        templatelocation: '$(System.DefaultWorkingDirectory)/arm/'
-        resultLocation: '$(System.DefaultWorkingDirectory)/arm/results'
+        templatelocation: '$(Pipeline.Workspace)/arm/'
+        resultLocation: '$(Pipeline.Workspace)/arm/results'
         allTemplatesMain: false
         cliOutputResults: true
         ignoreExitCode: true
-        # includeTests: 'VM Images Should Use Latest Version,Resources Should Have Location'
-        # skipTests: 'VM Images Should Use Latest Version,Resources Should Have Location'
 
     - task: PublishTestResults@2
-      displayName: Publish TTK Test Results
+      displayName: 'Publish ARM-TTK Test Results'
+      enabled: ${{ parameters.runCompletePipeline }}
+      condition: always()
       inputs:
         testResultsFormat: 'NUnit'
-        testResultsFiles: '$(System.DefaultWorkingDirectory)\arm\results\*-armttk.xml'
-      condition: always()
+        testResultsFiles: '$(Pipeline.Workspace)/arm/results/*-armttk.xml'
 
     - task: AzureCLI@2
-      displayName: Preview Template Changes (What-If)
+      displayName: 'Ensure Resource Group & Preview Template Changes (What-If)'
       inputs:
-        workingDirectory: $(System.DefaultWorkingDirectory)/arm/
-        azureSubscription: 'WebAppWithDatabaseDemo_spn'
+        workingDirectory: '$(Pipeline.Workspace)/arm'
+        azureSubscription: '$(AzureServiceConnection)'
         scriptType: 'bash'
         scriptLocation: 'inlineScript'
-        inlineScript: 'az deployment group what-if --resource-group $(ResourceGroupName) --name rollout01 --template-file  WebSiteSQLDatabase.json --parameters WebSiteSQLDatabase.parameters.json'
-        arguments: '-hostingPlanName $(hostingPlanName) -skuName "F1" -skuCapacity 1 -administratorLogin $(Database.Admin) -administratorLoginPassword $(Database.Password) -databaseName $(Database.Name) -collation "SQL_Latin1_General_CP1_CI_AS" -edition "Basic" -maxSizeBytes "1073741824" -requestedServiceObjectiveName "Basic" -webSiteName $(WebAppName) -sqlserverName $(SqlServerName)'
+        inlineScript: |
+          az group create --name "$(ResourceGroupName)" --location "$(AzureLocation)"
+          az deployment group what-if \
+            --resource-group "$(ResourceGroupName)" \
+            --name rollout-whatif \
+            --template-file WebSiteSQLDatabase.json \
+            --parameters @WebSiteSQLDatabase.parameters.json \
+              hostingPlanName="$(hostingPlanName)" \
+              skuName="F1" \
+              skuCapacity=1 \
+              administratorLogin="$(Database.Admin)" \
+              administratorLoginPassword="$(Database.Password)" \
+              databaseName="$(Database.Name)" \
+              collation="SQL_Latin1_General_CP1_CI_AS" \
+              edition="Basic" \
+              maxSizeBytes="1073741824" \
+              requestedServiceObjectiveName="Basic" \
+              webSiteName="$(WebAppName)" \
+              sqlserverName="$(SqlServerName)"
 
     - task: AzureResourceManagerTemplateDeployment@3
-      displayName: Deploy ARM templates
+      displayName: 'Validate ARM Templates'
+      enabled: ${{ parameters.runCompletePipeline }}
       inputs:
         deploymentScope: 'Resource Group'
-        azureResourceManagerConnection: 'WebAppWithDatabaseDemo_spn'
-        subscriptionId: '4b72ed90-7ca3-4e76-8d0f-31a2c0bee7a3'
+        azureResourceManagerConnection: '$(AzureServiceConnection)'
         action: 'Create Or Update Resource Group'
         resourceGroupName: '$(ResourceGroupName)'
-        location: 'West Europe'
+        location: '$(AzureLocation)'
         templateLocation: 'Linked artifact'
-        csmFile: '$(System.DefaultWorkingDirectory)/arm/WebSiteSQLDatabase.json'
-        csmParametersFile: '$(System.DefaultWorkingDirectory)/arm/WebSiteSQLDatabase.parameters.json'
+        csmFile: '$(Pipeline.Workspace)/arm/WebSiteSQLDatabase.json'
+        csmParametersFile: '$(Pipeline.Workspace)/arm/WebSiteSQLDatabase.parameters.json'
         overrideParameters: '-hostingPlanName $(hostingPlanName) -skuName "F1" -skuCapacity 1 -administratorLogin $(Database.Admin) -administratorLoginPassword $(Database.Password) -databaseName $(Database.Name) -collation "SQL_Latin1_General_CP1_CI_AS" -edition "Basic" -maxSizeBytes "1073741824" -requestedServiceObjectiveName "Basic" -webSiteName $(WebAppName) -sqlserverName $(SqlServerName)'
-        deploymentMode: 'Complete'
+        deploymentMode: 'Validation'
 
-    - task: AzSKSVTs@4
-      displayName: Scan Azure Resources
-      enabled: ${{ parameters.runCompletePipeline }}
-      continueOnError: true
+    - task: AzureResourceManagerTemplateDeployment@3
+      displayName: 'Deploy ARM Templates (Incremental)'
       inputs:
-        ConnectedServiceNameARM: 'WebAppWithDatabaseDemo_spn'
-        GenerateMethodParameterSetSelection: 'ResourceGroupName'
-        ResourceGroupName: '$(ResourceGroupName)'
-        SubscriptionId: '4b72ed90-7ca3-4e76-8d0f-31a2c0bee7a3'
-        EnableGSSscan: true
+        deploymentScope: 'Resource Group'
+        azureResourceManagerConnection: '$(AzureServiceConnection)'
+        action: 'Create Or Update Resource Group'
+        resourceGroupName: '$(ResourceGroupName)'
+        location: '$(AzureLocation)'
+        templateLocation: 'Linked artifact'
+        csmFile: '$(Pipeline.Workspace)/arm/WebSiteSQLDatabase.json'
+        csmParametersFile: '$(Pipeline.Workspace)/arm/WebSiteSQLDatabase.parameters.json'
+        overrideParameters: '-hostingPlanName $(hostingPlanName) -skuName "F1" -skuCapacity 1 -administratorLogin $(Database.Admin) -administratorLoginPassword $(Database.Password) -databaseName $(Database.Name) -collation "SQL_Latin1_General_CP1_CI_AS" -edition "Basic" -maxSizeBytes "1073741824" -requestedServiceObjectiveName "Basic" -webSiteName $(WebAppName) -sqlserverName $(SqlServerName)'
+        deploymentMode: 'Incremental'
 
   - job: Deploy_DEV
-    displayName: Deploy Apps to DEV
+    displayName: 'Deploy Database & WebApp to DEV'
     dependsOn: Create_DEV
     pool:
-      vmImage: 'windows-2019'
+      vmImage: 'windows-latest'
     steps:
-
     - checkout: none
-# new JOB: Deploy App & Database
-    - task: DownloadBuildArtifacts@0    
-      displayName: Download WebApp.zip
-      inputs:
-        buildType: 'current'
-        downloadType: 'single'
-        artifactName: 'drop'
-        itemPattern: '**/WebApp.zip'
-        downloadPath: '$(System.DefaultWorkingDirectory)'
 
-    - task: AzureRmWebAppDeployment@3
-      displayName: Deploy WebApp to Azure
+    - task: DownloadPipelineArtifact@2
+      displayName: 'Download DACPAC'
       inputs:
-        azureSubscription: 'WebAppWithDatabaseDemo_spn'
-        appType: 'app'
-        WebAppName: '$(WebAppName)'
-        Package: '$(System.DefaultWorkingDirectory)/drop/WebApp.zip'
-        TakeAppOfflineFlag: true
-        JSONFiles: '**/appsettings.json'
-
-    - task: DownloadBuildArtifacts@0    
-      displayName: Download DacPac
-      inputs:
-        buildType: 'current'
-        downloadType: 'single'
         artifactName: 'dacpac'
         itemPattern: '**/*.dacpac'
-        downloadPath: '$(System.DefaultWorkingDirectory)'
+        targetPath: '$(Pipeline.Workspace)/dacpac'
 
     - task: SqlAzureDacpacDeployment@1
-      displayName: Deploy DacPac to SQL Azure
+      displayName: 'Deploy DACPAC to Azure SQL'
       inputs:
-        azureSubscription: 'WebAppWithDatabaseDemo_spn'
+        azureSubscription: '$(AzureServiceConnection)'
         AuthenticationType: 'server'
         ServerName: '$(SqlServerName).database.windows.net,1433'
         DatabaseName: '$(Database.Name)'
@@ -333,57 +315,182 @@ stages:
         SqlPassword: '$(Database.Password)'
         deployType: 'DacpacTask'
         DeploymentAction: 'Publish'
-        DacpacFile: '$(System.DefaultWorkingDirectory)/dacpac/WebApp.Database.dacpac'
+        DacpacFile: '$(Pipeline.Workspace)/dacpac/WebApp.Database.dacpac'
         IpDetectionMethod: 'AutoDetect'
-# new JOB: Selenium
+
+    - task: DownloadPipelineArtifact@2
+      displayName: 'Download WebApp.zip'
+      inputs:
+        artifactName: 'drop'
+        itemPattern: '**/WebApp.zip'
+        targetPath: '$(Pipeline.Workspace)/drop'
+
+    - task: AzureRmWebAppDeployment@4
+      displayName: 'Deploy WebApp to Azure App Service'
+      inputs:
+        ConnectionType: 'AzureRM'
+        azureSubscription: '$(AzureServiceConnection)'
+        appType: 'webApp'
+        WebAppName: '$(WebAppName)'
+        packageForLinux: '$(Pipeline.Workspace)/drop/WebApp.zip'
+        enableCustomDeployment: true
+        DeploymentType: 'webDeploy'
+        TakeAppOfflineFlag: true
+
   - job: Test_DEV
-    displayName: Run Selenium tests in DEV
+    displayName: 'Run Headless Selenium UI Tests in DEV'
     dependsOn: Deploy_DEV
     pool:
-      vmImage: 'windows-2019'
+      vmImage: 'windows-latest'
     steps:
-
     - checkout: none
-    - task: DownloadBuildArtifacts@0    
-      displayName: Download Selenium Tests
+
+    - task: UseDotNet@2
+      displayName: 'Install .NET 10 SDK'
       inputs:
-        buildType: 'current'
-        downloadType: 'single'
+        packageType: sdk
+        version: 10.0.x
+
+    - task: DownloadPipelineArtifact@2
+      displayName: 'Download Selenium UI Tests'
+      inputs:
         artifactName: 'ui-tests'
-        itemPattern: ''
-        downloadPath: '$(System.DefaultWorkingDirectory)'
+        targetPath: '$(Pipeline.Workspace)/ui-tests'
 
-    - task: VSTest@2
-      displayName: Run Selenium UI Tests
+    - task: DotNetCoreCLI@2
+      displayName: 'Run Selenium UI Tests'
       inputs:
-        testSelector: 'testAssemblies'
-        searchFolder: '$(System.DefaultWorkingDirectory)/ui-tests'
-        runSettingsFile: '$(System.DefaultWorkingDirectory)/ui-tests/.runsettings'
-        overrideTestrunParameters: '-webAppUrl $(WebAppNameUrl)'
-        testAssemblyVer2: |
-          **\*Test*.dll 
-          !**\*TestAdapter.dll 
-          !**\obj\**
-        runInParallel: false
-        codeCoverageEnabled: true
+        command: custom
+        custom: vstest
+        arguments: '"$(Pipeline.Workspace)/ui-tests/SeleniumUiTests.dll" --Settings:"$(Pipeline.Workspace)/ui-tests/.runsettings" --ResultsDirectory:"$(Agent.TempDirectory)/TestResults" --logger:trx -- TestRunParameters.Parameter(name=\"webAppUrl\",value=\"$(WebAppNameUrl)\")'
 
+    - task: PublishTestResults@2
+      displayName: 'Publish Selenium UI Test Results'
+      condition: always()
+      inputs:
+        testResultsFormat: 'VSTest'
+        testResultsFiles: '$(Agent.TempDirectory)/TestResults/**/*.trx'
 
 - stage: Test_Stage
-  displayName: Test Stage
+  displayName: 'Create & Deploy to Test'
+  dependsOn: Dev_Stage
+  variables:
+    EnvironmentName: 'test'
+    ResourceGroupName: '$(Prefix)-$(EnvironmentName)-$(UniqueId)-RG'
+    WebAppName: '$(Prefix)-$(EnvironmentName)-$(UniqueId)'
+    SqlServerName: '$(Prefix)-sql-$(EnvironmentName)-$(UniqueId)'
+    hostingPlanName: '$(Prefix)-$(EnvironmentName)-service-plan'
   jobs:
-  - job:
-    displayName: Deploy to Test
+  - job: Deploy_TEST
+    displayName: 'Provision & Deploy to TEST'
+    pool:
+      vmImage: 'windows-latest'
     steps:
-      - task: CmdLine@2
-        inputs:
-          script: 'ls'
-          
+    - checkout: none
+
+    - task: DownloadPipelineArtifact@2
+      displayName: 'Download ARM, DACPAC & WebApp Artifacts'
+      inputs:
+        targetPath: '$(Pipeline.Workspace)'
+
+    - task: AzureResourceManagerTemplateDeployment@3
+      displayName: 'Deploy ARM Templates to TEST (Incremental)'
+      inputs:
+        deploymentScope: 'Resource Group'
+        azureResourceManagerConnection: '$(AzureServiceConnection)'
+        action: 'Create Or Update Resource Group'
+        resourceGroupName: '$(ResourceGroupName)'
+        location: '$(AzureLocation)'
+        templateLocation: 'Linked artifact'
+        csmFile: '$(Pipeline.Workspace)/arm/WebSiteSQLDatabase.json'
+        csmParametersFile: '$(Pipeline.Workspace)/arm/WebSiteSQLDatabase.parameters.json'
+        overrideParameters: '-hostingPlanName $(hostingPlanName) -skuName "B1" -skuCapacity 1 -administratorLogin $(Database.Admin) -administratorLoginPassword $(Database.Password) -databaseName $(Database.Name) -collation "SQL_Latin1_General_CP1_CI_AS" -edition "Basic" -maxSizeBytes "1073741824" -requestedServiceObjectiveName "Basic" -webSiteName $(WebAppName) -sqlserverName $(SqlServerName)'
+        deploymentMode: 'Incremental'
+
+    - task: SqlAzureDacpacDeployment@1
+      displayName: 'Deploy DACPAC to TEST SQL'
+      inputs:
+        azureSubscription: '$(AzureServiceConnection)'
+        AuthenticationType: 'server'
+        ServerName: '$(SqlServerName).database.windows.net,1433'
+        DatabaseName: '$(Database.Name)'
+        SqlUsername: '$(Database.Admin)'
+        SqlPassword: '$(Database.Password)'
+        deployType: 'DacpacTask'
+        DeploymentAction: 'Publish'
+        DacpacFile: '$(Pipeline.Workspace)/dacpac/WebApp.Database.dacpac'
+        IpDetectionMethod: 'AutoDetect'
+
+    - task: AzureRmWebAppDeployment@4
+      displayName: 'Deploy WebApp to TEST'
+      inputs:
+        ConnectionType: 'AzureRM'
+        azureSubscription: '$(AzureServiceConnection)'
+        appType: 'webApp'
+        WebAppName: '$(WebAppName)'
+        packageForLinux: '$(Pipeline.Workspace)/drop/WebApp.zip'
+        enableCustomDeployment: true
+        DeploymentType: 'webDeploy'
+        TakeAppOfflineFlag: true
+
 - stage: Prod_Stage
-  displayName: Prod Stage
+  displayName: 'Create & Deploy to Prod'
+  dependsOn: Test_Stage
+  variables:
+    EnvironmentName: 'prod'
+    ResourceGroupName: '$(Prefix)-$(EnvironmentName)-$(UniqueId)-RG'
+    WebAppName: '$(Prefix)-$(EnvironmentName)-$(UniqueId)'
+    SqlServerName: '$(Prefix)-sql-$(EnvironmentName)-$(UniqueId)'
+    hostingPlanName: '$(Prefix)-$(EnvironmentName)-service-plan'
   jobs:
-  - job:
-    displayName: Deploy to Prod
+  - job: Deploy_PROD
+    displayName: 'Provision & Deploy to PROD'
+    pool:
+      vmImage: 'windows-latest'
     steps:
-      - task: CmdLine@2
-        inputs:
-          script: 'ls'
+    - checkout: none
+
+    - task: DownloadPipelineArtifact@2
+      displayName: 'Download ARM, DACPAC & WebApp Artifacts'
+      inputs:
+        targetPath: '$(Pipeline.Workspace)'
+
+    - task: AzureResourceManagerTemplateDeployment@3
+      displayName: 'Deploy ARM Templates to PROD (Incremental)'
+      inputs:
+        deploymentScope: 'Resource Group'
+        azureResourceManagerConnection: '$(AzureServiceConnection)'
+        action: 'Create Or Update Resource Group'
+        resourceGroupName: '$(ResourceGroupName)'
+        location: '$(AzureLocation)'
+        templateLocation: 'Linked artifact'
+        csmFile: '$(Pipeline.Workspace)/arm/WebSiteSQLDatabase.json'
+        csmParametersFile: '$(Pipeline.Workspace)/arm/WebSiteSQLDatabase.parameters.json'
+        overrideParameters: '-hostingPlanName $(hostingPlanName) -skuName "S1" -skuCapacity 1 -administratorLogin $(Database.Admin) -administratorLoginPassword $(Database.Password) -databaseName $(Database.Name) -collation "SQL_Latin1_General_CP1_CI_AS" -edition "Standard" -maxSizeBytes "1073741824" -requestedServiceObjectiveName "S0" -webSiteName $(WebAppName) -sqlserverName $(SqlServerName)'
+        deploymentMode: 'Incremental'
+
+    - task: SqlAzureDacpacDeployment@1
+      displayName: 'Deploy DACPAC to PROD SQL'
+      inputs:
+        azureSubscription: '$(AzureServiceConnection)'
+        AuthenticationType: 'server'
+        ServerName: '$(SqlServerName).database.windows.net,1433'
+        DatabaseName: '$(Database.Name)'
+        SqlUsername: '$(Database.Admin)'
+        SqlPassword: '$(Database.Password)'
+        deployType: 'DacpacTask'
+        DeploymentAction: 'Publish'
+        DacpacFile: '$(Pipeline.Workspace)/dacpac/WebApp.Database.dacpac'
+        IpDetectionMethod: 'AutoDetect'
+
+    - task: AzureRmWebAppDeployment@4
+      displayName: 'Deploy WebApp to PROD'
+      inputs:
+        ConnectionType: 'AzureRM'
+        azureSubscription: '$(AzureServiceConnection)'
+        appType: 'webApp'
+        WebAppName: '$(WebAppName)'
+        packageForLinux: '$(Pipeline.Workspace)/drop/WebApp.zip'
+        enableCustomDeployment: true
+        DeploymentType: 'webDeploy'
+        TakeAppOfflineFlag: true

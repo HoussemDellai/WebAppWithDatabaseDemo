@@ -1,15 +1,38 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using WebApp.Data;
+
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddDbContext<WebAppContext>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("WebAppContext")));
+builder.Services.AddDbContext<WebAppContext>((serviceProvider, options) =>
+{
+    var configuration = serviceProvider.GetRequiredService<IConfiguration>();
+    var connectionString = configuration.GetConnectionString("WebAppContext")
+        ?? throw new InvalidOperationException("Connection string 'WebAppContext' not found.");
+    var provider = configuration["DatabaseProvider"];
+
+    if (string.Equals(provider, "Sqlite", StringComparison.OrdinalIgnoreCase))
+    {
+        options.UseSqlite(connectionString);
+    }
+    else
+    {
+        options.UseSqlServer(connectionString);
+    }
+});
 
 // Add services to the container.
 builder.Services.AddControllersWithViews();
+builder.Services.AddHealthChecks()
+    .AddDbContextCheck<WebAppContext>();
 
 var app = builder.Build();
+
+if (app.Configuration.GetValue<bool>("Database:EnsureCreatedOnStartup"))
+{
+    using var scope = app.Services.CreateScope();
+    var dbContext = scope.ServiceProvider.GetRequiredService<WebAppContext>();
+    await dbContext.Database.EnsureCreatedAsync();
+}
 
 // Configure the HTTP request pipeline.
 if (!app.Environment.IsDevelopment())
@@ -26,8 +49,12 @@ app.UseRouting();
 
 app.UseAuthorization();
 
+app.MapHealthChecks("/health");
+
 app.MapControllerRoute(
     name: "default",
     pattern: "{controller=Home}/{action=Index}/{id?}");
 
 app.Run();
+
+public partial class Program { }

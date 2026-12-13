@@ -1,48 +1,51 @@
-trigger: 'none' # will disable CI builds entirely
+trigger: none # Disable automatic CI trigger for standalone demo pipeline
 
 pool:
-  vmImage: 'windows-2019'
-    
-variables:
-  BuildConfiguration: release
-  
-steps:
+  vmImage: 'windows-latest'
 
+variables:
+  BuildConfiguration: Release
+
+steps:
 - task: UseDotNet@2
-  displayName: Install .NET 6 sdk
+  displayName: 'Install .NET 10 SDK'
   inputs:
     packageType: sdk
-    version: 6.0.x
-    installationPath: $(Agent.ToolsDirectory)/dotnet
+    version: 10.0.x
 
 - task: DotNetCoreCLI@2
-  displayName: Restore Nuget Packages
+  displayName: 'Restore NuGet Packages'
   inputs:
     command: restore
-    projects: '**/WebApp.csproj'
+    projects: |
+      WebApp/WebApp.csproj
+      WebApp.UnitTest/WebApp.UnitTest.csproj
 
 - task: DotNetCoreCLI@2
-  displayName: Build Web App
+  displayName: 'Build Web App'
   inputs:
-    projects: '**/WebApp.csproj'
-    arguments: '--configuration $(BuildConfiguration)'
+    command: build
+    projects: 'WebApp/WebApp.csproj'
+    arguments: '--configuration $(BuildConfiguration) --no-restore'
 
 - task: DotNetCoreCLI@2
-  displayName: Run Unit Tests
+  displayName: 'Run Unit & Integration Tests'
   inputs:
     command: test
-    projects: '**/*UnitTest*.csproj'
+    projects: 'WebApp.UnitTest/WebApp.UnitTest.csproj'
     arguments: '--configuration $(BuildConfiguration)'
 
 - task: DotNetCoreCLI@2
-  displayName: Create Web App Package (.zip)
+  displayName: 'Create Web App Package (WebApp.zip)'
   inputs:
     command: publish
-    publishWebProjects: True
-    arguments: '--configuration $(BuildConfiguration) --output $(build.artifactstagingdirectory)'
-    zipAfterPublish: True
+    publishWebProjects: false
+    projects: 'WebApp/WebApp.csproj'
+    arguments: '--configuration $(BuildConfiguration) --output $(Build.ArtifactStagingDirectory)'
+    zipAfterPublish: true
 
-- task: PublishBuildArtifacts@1
-  displayName: 'Publish Artifact (WebApp.zip)'
+- task: PublishPipelineArtifact@1
+  displayName: 'Publish Artifact (drop)'
   inputs:
-    PathtoPublish: '$(build.artifactstagingdirectory)'
+    targetPath: '$(Build.ArtifactStagingDirectory)'
+    artifact: 'drop'

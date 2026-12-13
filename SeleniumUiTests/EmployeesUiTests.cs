@@ -1,24 +1,37 @@
-﻿
-using System;
-using Microsoft.VisualStudio.TestTools.UnitTesting;
-
+﻿using Microsoft.VisualStudio.TestTools.UnitTesting;
 using OpenQA.Selenium;
 using OpenQA.Selenium.Chrome;
+using OpenQA.Selenium.Support.UI;
 
 namespace SeleniumUiTests
 {
     [TestClass]
     public class EmployeesUiTests
     {
-        private string _websiteURL = "https://localhost:7048/";
-        //private string _websiteURL = "https://ignite-webapp-test-997.azurewebsites.net/";
-        private WebDriver _browserDriver;
-        public TestContext TestContext { get; set; }
+        private string _websiteUrl = "https://localhost:7048/";
+        private ChromeDriver? _browserDriver;
 
-        [TestInitialize()]
-        public void PU_SearchTests_Initialize()
+        public TestContext TestContext { get; set; } = default!;
+
+        [TestInitialize]
+        public void Initialize()
         {
-            _websiteURL = (string) TestContext.Properties["webAppUrl"];
+            var configuredUrl = TestContext.Properties["webAppUrl"]?.ToString()
+                ?? Environment.GetEnvironmentVariable("WEBAPP_URL")
+                ?? _websiteUrl;
+
+            _websiteUrl = configuredUrl.EndsWith('/') ? configuredUrl : configuredUrl + "/";
+
+            var options = new ChromeOptions
+            {
+                AcceptInsecureCertificates = true
+            };
+            options.AddArgument("--headless=new");
+            options.AddArgument("--no-sandbox");
+            options.AddArgument("--disable-dev-shm-usage");
+            options.AddArgument("--window-size=1920,1080");
+
+            _browserDriver = new ChromeDriver(options);
         }
 
         [TestMethod]
@@ -28,51 +41,62 @@ namespace SeleniumUiTests
         [DataRow("Sam Yasser", "Engineering", "sam.yasser@email.com", "9627656254", "9 Rue Tabarka")]
         public void CreateEmployee(string fullname, string department, string email, string phone, string address)
         {
-            // Arrange
-            _browserDriver = new ChromeDriver();
-            _browserDriver.Manage().Window.Maximize();
-            _browserDriver.Manage().Timeouts().ImplicitWait = TimeSpan.FromSeconds(20);
-            _browserDriver.Navigate().GoToUrl(_websiteURL + "Employees/Create");
-            _browserDriver.Manage().Timeouts().ImplicitWait = TimeSpan.FromSeconds(20);
+            Assert.IsNotNull(_browserDriver);
 
-            _browserDriver.FindElement(By.Id("Fullname")).Clear();
-            _browserDriver.FindElement(By.Id("Fullname")).SendKeys(fullname);
+            _browserDriver.Navigate().GoToUrl(_websiteUrl + "Employees/Create");
+            var wait = new WebDriverWait(_browserDriver, TimeSpan.FromSeconds(20));
 
-            _browserDriver.FindElement(By.Id("Department")).Clear();
-            _browserDriver.FindElement(By.Id("Department")).SendKeys(department);
+            var fullnameInput = wait.Until(driver => driver.FindElement(By.Id("Fullname")));
+            fullnameInput.Clear();
+            fullnameInput.SendKeys(fullname);
 
-            _browserDriver.FindElement(By.Id("Email")).Clear();
-            _browserDriver.FindElement(By.Id("Email")).SendKeys(email);
+            var departmentInput = _browserDriver.FindElement(By.Id("Department"));
+            departmentInput.Clear();
+            departmentInput.SendKeys(department);
 
-            _browserDriver.FindElement(By.Id("Phone")).Clear();
-            _browserDriver.FindElement(By.Id("Phone")).SendKeys(phone);
+            var emailInput = _browserDriver.FindElement(By.Id("Email"));
+            emailInput.Clear();
+            emailInput.SendKeys(email);
 
-            _browserDriver.FindElement(By.Id("Address")).Clear();
-            _browserDriver.FindElement(By.Id("Address")).SendKeys(address);
+            var phoneInput = _browserDriver.FindElement(By.Id("Phone"));
+            phoneInput.Clear();
+            phoneInput.SendKeys(phone);
+
+            var addressInput = _browserDriver.FindElement(By.Id("Address"));
+            addressInput.Clear();
+            addressInput.SendKeys(address);
+
+            var resultsDir = TestContext.TestRunResultsDirectory ?? Path.GetTempPath();
+            Directory.CreateDirectory(resultsDir);
+            var safeName = string.Join("_", fullname.Split(Path.GetInvalidFileNameChars(), StringSplitOptions.RemoveEmptyEntries));
+            var screenshotPath = Path.Combine(resultsDir, $"{safeName}-{Guid.NewGuid():N}.png");
 
             var screenshot = _browserDriver.GetScreenshot();
-            var fileName = $"{fullname}.jpg";
-            screenshot.SaveAsFile(fileName, ScreenshotImageFormat.Jpeg);
-            TestContext.AddResultFile(fileName);
-            
-            // Act
+            screenshot.SaveAsFile(screenshotPath);
+            TestContext.AddResultFile(screenshotPath);
+
             _browserDriver.FindElement(By.Id("SubmitButton")).Click();
-            //_browserDriver.FindElement(By.CssSelector("btn btn-primary")).Click();
-            //_browserDriver.FindElement(By.CssSelector("input.btn.btn-default")).Click();
 
-            // Assert
-            Assert.IsTrue(_browserDriver.PageSource.Contains(fullname));
-            Assert.IsTrue(_browserDriver.PageSource.Contains(department));
-            Assert.IsTrue(_browserDriver.PageSource.Contains(email));
-            Assert.IsTrue(_browserDriver.PageSource.Contains(phone));
-            Assert.IsTrue(_browserDriver.PageSource.Contains(address));
+            var tableText = wait.Until(driver =>
+            {
+                var table = driver.FindElements(By.CssSelector("table.table")).FirstOrDefault();
+                return table != null && table.Text.Contains(fullname, StringComparison.Ordinal) ? table.Text : null;
+            });
+
+            Assert.IsNotNull(tableText);
+            StringAssert.Contains(tableText, fullname);
+            StringAssert.Contains(tableText, department);
+            StringAssert.Contains(tableText, email);
+            StringAssert.Contains(tableText, phone);
+            StringAssert.Contains(tableText, address);
         }
 
-        [TestCleanup()]
-        public void PU_SearchTests_Cleanup()
+        [TestCleanup]
+        public void Cleanup()
         {
-            _browserDriver.Quit();
+            _browserDriver?.Quit();
+            _browserDriver?.Dispose();
+            _browserDriver = null;
         }
-
     }
 }

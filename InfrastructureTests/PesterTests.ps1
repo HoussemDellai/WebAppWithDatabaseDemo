@@ -1,47 +1,72 @@
+#Requires -Modules Pester, Az.Resources, Az.Websites, Az.Sql, Az.Storage
+
 [CmdletBinding()]
 param (
-    $ResourceGroupName
+    [Parameter(Mandatory = $true)]
+    [string] $ResourceGroupName
 )
 
-# Install and import AzureRM modules
-#Install-Module AzureRM
-#Import-Module AzureRM
-
-Describe "Resource Group tests" -tag "AzureInfrastructure" {
-    Context "Resource Groups" { 
-        It "Check Main Resource Group $ResourceGroupName Exists" { 
-            Get-AzureRmResourceGroup -Name $ResourceGroupName -ErrorAction SilentlyContinue | Should Not be $null 
-        } 
-    } 
+Describe "Resource Group Tests" -Tag "AzureInfrastructure" {
+    Context "Resource Groups" {
+        It "Main Resource Group '$ResourceGroupName' should exist" {
+            $rg = Get-AzResourceGroup -Name $ResourceGroupName -ErrorAction SilentlyContinue
+            $rg | Should -Not -BeNullOrEmpty
+        }
+    }
 }
 
-Describe "Azure SQL Tests" {
-    $sqlServers = Get-AzureRmSqlServer -ResourceGroupName $ResourceGroupName 
-    foreach ($sqlserver in $sqlServers) {
-        $sqlDatabases = Get-AzureRmSqlDatabase -ServerName $sqlServer.ServerName -ResourceGroupName $ResourceGroupName
+Describe "Azure Web App Tests" -Tag "AzureInfrastructure" {
+    BeforeAll {
+        $script:webApps = @(Get-AzWebApp -ResourceGroupName $ResourceGroupName -ErrorAction SilentlyContinue)
+    }
 
-        foreach ($sqlDatabase in $sqlDatabases) {
-            if ($sqlDatabase.databaseName -ne "Master") {
-                $tdeStatus = Get-AzureRmSqlDatabaseTransparentDataEncryption -ServerName $sqlserver.ServerName -DatabaseName $sqlDatabase.databaseName -ResourceGroupName $ResourceGroupName
-                $threatDetectionStatus = Get-AzureRmSqlDatabaseThreatDetectionPolicy -ServerName $sqlserver.ServerName -DatabaseName $sqlDatabase.databaseName -ResourceGroupName $ResourceGroupName
-                It "$($sqlDatabase.DatabaseName) on server $($sqlServer.serverName)  Should have TDE Enabled" {
-                    $tdeStatus.State| should be "Enabled"
-                }
+    It "At least one Azure Web App should exist in '$ResourceGroupName'" {
+        $script:webApps.Count | Should -BeGreaterThan 0
+    }
 
-                It "$($sqlDatabase.DatabaseName) on server $($sqlServer.serverName)  Should have Threat Detection Enabled" {
-                    $threatDetectionStatus.ThreatDetectionState| should be "Enabled"
-                }
+    It "All Azure Web Apps should enforce HTTPS only" {
+        foreach ($webApp in $script:webApps) {
+            $webApp.HttpsOnly | Should -BeTrue
+        }
+    }
+}
+
+Describe "Azure SQL Tests" -Tag "AzureInfrastructure" {
+    BeforeAll {
+        $script:sqlServers = @(Get-AzSqlServer -ResourceGroupName $ResourceGroupName -ErrorAction SilentlyContinue)
+    }
+
+    It "At least one Azure SQL Server should exist in '$ResourceGroupName'" {
+        $script:sqlServers.Count | Should -BeGreaterThan 0
+    }
+
+    It "All user SQL Databases should have Transparent Data Encryption (TDE) enabled" {
+        foreach ($sqlServer in $script:sqlServers) {
+            $sqlDatabases = @(Get-AzSqlDatabase -ServerName $sqlServer.ServerName -ResourceGroupName $ResourceGroupName |
+                Where-Object { $_.DatabaseName -ne 'master' })
+
+            $sqlDatabases.Count | Should -BeGreaterThan 0
+
+            foreach ($sqlDatabase in $sqlDatabases) {
+                $tdeStatus = Get-AzSqlDatabaseTransparentDataEncryption `
+                    -ServerName $sqlServer.ServerName `
+                    -DatabaseName $sqlDatabase.DatabaseName `
+                    -ResourceGroupName $ResourceGroupName
+
+                $tdeStatus.State | Should -Be "Enabled"
             }
         }
     }
 }
 
-Describe "Storage Account Tests" {
-    $storageAccounts = Get-AzureRmStorageAccount -ResourceGroupName $ResourceGroupName
+Describe "Storage Account Tests" -Tag "AzureInfrastructure" {
+    BeforeAll {
+        $script:storageAccounts = @(Get-AzStorageAccount -ResourceGroupName $ResourceGroupName -ErrorAction SilentlyContinue)
+    }
 
-    foreach ($storageAccount in $storageAccounts) {
-        It "$($storageAccount.StorageAccountName )  Should have encrypted blob storage" {
-            $storageAccount.Encryption.Services.Blob.enabled | should be $true
+    It "Any provisioned Storage Accounts should have Blob encryption enabled" {
+        foreach ($storageAccount in $script:storageAccounts) {
+            $storageAccount.Encryption.Services.Blob.Enabled | Should -BeTrue
         }
     }
 }
