@@ -47,14 +47,33 @@ resource "azurerm_windows_web_app" "app-service" {
   service_plan_id     = azurerm_service_plan.plan.id
   https_only          = true
 
+  identity {
+    type = "SystemAssigned"
+  }
+
   site_config {
-    always_on           = !contains(["F1", "Free", "D1", "Shared"], var.sku-name)
-    minimum_tls_version = "1.2"
-    ftps_state          = "FtpsOnly"
+    always_on                         = !contains(["F1", "Free", "D1", "Shared"], var.sku-name)
+    http2_enabled                     = true
+    minimum_tls_version               = "1.2"
+    ftps_state                        = "FtpsOnly"
+    health_check_path                 = "/health"
+    health_check_eviction_time_in_min = 5
 
     application_stack {
       current_stack  = "dotnet"
       dotnet_version = "v10.0"
+    }
+  }
+
+  logs {
+    detailed_error_messages = true
+    failed_request_tracing  = true
+
+    http_logs {
+      file_system {
+        retention_in_days = 7
+        retention_in_mb   = 35
+      }
     }
   }
 

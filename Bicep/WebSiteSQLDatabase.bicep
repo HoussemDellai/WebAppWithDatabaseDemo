@@ -134,6 +134,9 @@ resource webSite 'Microsoft.Web/sites@2023-12-01' = {
   name: webSiteName
   location: location
   kind: 'app'
+  identity: {
+    type: 'SystemAssigned'
+  }
   tags: {
     'hidden-related:${resourceGroup().id}/providers/Microsoft.Web/serverfarms/${hostingPlanName}': 'empty'
     displayName: 'Website'
@@ -143,8 +146,13 @@ resource webSite 'Microsoft.Web/sites@2023-12-01' = {
     httpsOnly: true
     siteConfig: {
       netFrameworkVersion: 'v10.0'
+      http20Enabled: true
       minTlsVersion: '1.2'
       ftpsState: 'FtpsOnly'
+      healthCheckPath: '/health'
+      httpLoggingEnabled: true
+      detailedErrorLoggingEnabled: true
+      requestTracingEnabled: true
       alwaysOn: supportsAlwaysOn
     }
   }
