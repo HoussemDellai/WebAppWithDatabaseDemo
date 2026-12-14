@@ -32,7 +32,7 @@ jobs:
 
       - name: Upload alerts to GitHub Security tab
         if: always() && steps.msdo.outputs.sarifFile != ''
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: ${{ steps.msdo.outputs.sarifFile }}
 
