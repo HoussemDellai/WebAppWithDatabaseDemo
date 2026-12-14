@@ -1,37 +1,44 @@
 name: Microsoft Defender for DevOps
+
 on:
   push:
     branches:
+      - master
+      - dev
+      - 'br-*'
+  pull_request:
+    branches:
+      - master
       - dev
   workflow_dispatch:
 
-jobs:
-  sample:
-    name: Microsoft Security DevOps Analysis
+permissions:
+  contents: read
+  security-events: write
+  actions: read
 
-    # MSDO runs on windows-latest.
-    # ubuntu-latest and macos-latest supporting coming soon
+jobs:
+  msdo:
+    name: Microsoft Security DevOps Analysis
     runs-on: windows-latest
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      # Checkout your code repository to scan
-    - uses: actions/checkout@v3
+      - name: Run Microsoft Security DevOps Analysis
+        uses: microsoft/security-devops-action@v1
+        id: msdo
 
-      # Run analyzers
-    - name: Run Microsoft Security DevOps Analysis
-      uses: microsoft/security-devops-action@preview
-      id: msdo
+      - name: Upload alerts to GitHub Security tab
+        if: always() && steps.msdo.outputs.sarifFile != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: ${{ steps.msdo.outputs.sarifFile }}
 
-      # Upload alerts to the Security tab
-    - name: Upload alerts to Security tab
-      uses: github/codeql-action/upload-sarif@v2
-      with:
-        sarif_file: ${{ steps.msdo.outputs.sarifFile }}
-
-      # Upload alerts file as a workflow artifact
-    - name: Upload alerts file as a workflow artifact
-      uses: actions/upload-artifact@v3
-      with:  
-        name: alerts
-        path: ${{ steps.msdo.outputs.sarifFile }}
+      - name: Upload SARIF alerts as workflow artifact
+        if: always() && steps.msdo.outputs.sarifFile != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: msdo-sarif-alerts
+          path: ${{ steps.msdo.outputs.sarifFile }}

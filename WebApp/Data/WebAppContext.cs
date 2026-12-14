@@ -5,12 +5,11 @@ namespace WebApp.Data
 {
     public class WebAppContext : DbContext
     {
-        public WebAppContext (DbContextOptions<WebAppContext> options)
+        public WebAppContext(DbContextOptions<WebAppContext> options)
             : base(options)
         {
-            Database.EnsureCreated();
         }
 
-        public DbSet<Employee> Employee { get; set; }
+        public DbSet<Employee> Employee { get; set; } = default!;
     }
 }

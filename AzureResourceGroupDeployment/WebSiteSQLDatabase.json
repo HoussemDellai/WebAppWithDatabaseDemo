@@ -1,6 +1,6 @@
 {
-  "$schema": "https://schema.management.azure.com/schemas/2015-01-01/deploymentTemplate.json#",
-  "contentVersion": "1.0.0.0",
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "2.0.0.0",
   "parameters": {
     "hostingPlanName": {
       "type": "string",
@@ -21,7 +21,13 @@
         "P1",
         "P2",
         "P3",
-        "P4"
+        "P4",
+        "P1v2",
+        "P2v2",
+        "P3v2",
+        "P1v3",
+        "P2v3",
+        "P3v3"
       ],
       "metadata": {
         "description": "Describes plan's pricing tier and instance size. Check details at https://azure.microsoft.com/en-us/pricing/details/app-service/"
@@ -82,20 +88,30 @@
     },
     "sqlserverName": {
       "type": "string"
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Azure region for all resources"
+      }
     }
   },
   "variables": {
+    "supportsAlwaysOn": "[not(or(equals(parameters('skuName'), 'F1'), equals(parameters('skuName'), 'D1')))]"
   },
   "resources": [
     {
       "name": "[parameters('sqlserverName')]",
       "type": "Microsoft.Sql/servers",
-      "location": "[resourceGroup().location]",
+      "location": "[parameters('location')]",
       "tags": {
         "displayName": "SqlServer"
       },
-      "apiVersion": "2014-04-01-preview",
+      "apiVersion": "2023-08-01",
       "properties": {
+        "version": "12.0",
+        "minimalTlsVersion": "1.2",
         "administratorLogin": "[parameters('administratorLogin')]",
         "administratorLoginPassword": "[parameters('administratorLoginPassword')]"
       },
@@ -103,28 +119,29 @@
         {
           "name": "[parameters('databaseName')]",
           "type": "databases",
-          "location": "[resourceGroup().location]",
+          "location": "[parameters('location')]",
           "tags": {
             "displayName": "Database"
           },
-          "apiVersion": "2014-04-01-preview",
+          "apiVersion": "2023-08-01",
+          "sku": {
+            "name": "[parameters('requestedServiceObjectiveName')]",
+            "tier": "[parameters('edition')]"
+          },
           "dependsOn": [
-            "[resourceId('Microsoft.Sql/servers/', parameters('sqlserverName'))]"
+            "[resourceId('Microsoft.Sql/servers', parameters('sqlserverName'))]"
           ],
           "properties": {
-            "edition": "[parameters('edition')]",
             "collation": "[parameters('collation')]",
-            "maxSizeBytes": "[parameters('maxSizeBytes')]",
-            "requestedServiceObjectiveName": "[parameters('requestedServiceObjectiveName')]"
+            "maxSizeBytes": "[int(parameters('maxSizeBytes'))]"
           }
         },
         {
-          "type": "firewallrules",
-          "apiVersion": "2014-04-01-preview",
+          "type": "firewallRules",
+          "apiVersion": "2023-08-01",
           "dependsOn": [
-            "[resourceId('Microsoft.Sql/servers/', parameters('sqlserverName'))]"
+            "[resourceId('Microsoft.Sql/servers', parameters('sqlserverName'))]"
           ],
-          "location": "[resourceGroup().location]",
           "name": "AllowAllWindowsAzureIps",
           "properties": {
             "endIpAddress": "0.0.0.0",
@@ -134,10 +151,11 @@
       ]
     },
     {
-      "apiVersion": "2015-08-01",
+      "apiVersion": "2023-12-01",
       "name": "[parameters('hostingPlanName')]",
       "type": "Microsoft.Web/serverfarms",
-      "location": "[resourceGroup().location]",
+      "kind": "app",
+      "location": "[parameters('location')]",
       "tags": {
         "displayName": "HostingPlan"
       },
@@ -145,42 +163,73 @@
         "name": "[parameters('skuName')]",
         "capacity": "[parameters('skuCapacity')]"
       },
-      "properties": {
-        "name": "[parameters('hostingPlanName')]"
-      }
+      "properties": {}
     },
     {
-      "apiVersion": "2015-08-01",
+      "apiVersion": "2023-12-01",
       "name": "[parameters('webSiteName')]",
       "type": "Microsoft.Web/sites",
-      "location": "[resourceGroup().location]",
+      "kind": "app",
+      "location": "[parameters('location')]",
+      "identity": {
+        "type": "SystemAssigned"
+      },
       "dependsOn": [
-        "[resourceId('Microsoft.Web/serverFarms/', parameters('hostingPlanName'))]"
+        "[resourceId('Microsoft.Web/serverfarms', parameters('hostingPlanName'))]"
       ],
       "tags": {
         "[concat('hidden-related:', resourceGroup().id, '/providers/Microsoft.Web/serverfarms/', parameters('hostingPlanName'))]": "empty",
         "displayName": "Website"
       },
       "properties": {
-        "name": "[parameters('webSiteName')]",
-        "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', parameters('hostingPlanName'))]"
+        "serverFarmId": "[resourceId('Microsoft.Web/serverfarms', parameters('hostingPlanName'))]",
+        "httpsOnly": true,
+        "siteConfig": {
+          "netFrameworkVersion": "v10.0",
+          "http20Enabled": true,
+          "minTlsVersion": "1.2",
+          "ftpsState": "FtpsOnly",
+          "healthCheckPath": "/health",
+          "httpLoggingEnabled": true,
+          "detailedErrorLoggingEnabled": true,
+          "requestTracingEnabled": true,
+          "alwaysOn": "[variables('supportsAlwaysOn')]"
+        }
       },
       "resources": [
         {
-          "apiVersion": "2015-08-01",
+          "apiVersion": "2023-12-01",
+          "type": "config",
+          "name": "metadata",
+          "dependsOn": [
+            "[resourceId('Microsoft.Web/sites', parameters('webSiteName'))]"
+          ],
+          "properties": {
+            "CURRENT_STACK": "dotnet"
+          }
+        },
+        {
+          "apiVersion": "2023-12-01",
           "type": "config",
           "name": "connectionstrings",
           "dependsOn": [
-            "[resourceId('Microsoft.Web/Sites/', parameters('webSiteName'))]"
+            "[resourceId('Microsoft.Web/sites', parameters('webSiteName'))]",
+            "[resourceId('Microsoft.Sql/servers', parameters('sqlserverName'))]"
           ],
           "properties": {
             "WebAppContext": {
-              "value": "[concat('Data Source=tcp:', reference(resourceId('Microsoft.Sql/servers/', parameters('sqlserverName'))).fullyQualifiedDomainName, ',1433;Initial Catalog=', parameters('databaseName'), ';User Id=', parameters('administratorLogin'), '@', parameters('sqlserverName'), ';Password=', parameters('administratorLoginPassword'), ';')]",
+              "value": "[concat('Data Source=tcp:', reference(resourceId('Microsoft.Sql/servers', parameters('sqlserverName'))).fullyQualifiedDomainName, ',1433;Initial Catalog=', parameters('databaseName'), ';User Id=', parameters('administratorLogin'), ';Password=', parameters('administratorLoginPassword'), ';Encrypt=True;TrustServerCertificate=False;')]",
               "type": "SQLAzure"
             }
           }
         }
       ]
     }
-  ]
+  ],
+  "outputs": {
+    "webAppUrl": {
+      "type": "string",
+      "value": "[concat('https://', reference(resourceId('Microsoft.Web/sites', parameters('webSiteName'))).defaultHostName, '/')]"
+    }
+  }
 }
